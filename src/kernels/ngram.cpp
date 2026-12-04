@@ -49,8 +49,14 @@ PleConsts ple_artifact_consts() {
         0,        20000003, 40000026, 60000059, 80000106, 100000165, 120000228, 140000297,
         160000374, 180000455, 200000548, 220000655, 240000802, 260000955, 280001114, 300001275};
     for (int i = 0; i < PLE_N_HEADS; ++i) {
+#if defined(STRATA_MODEL_FLASH_NEXT)
         c.vocab[i] = vocab[i];
         c.offset[i] = offset[i];
+#else   // another model of the family: its own hash tables (strata/model.hpp)
+        (void) vocab; (void) offset;
+        c.vocab[i] = strata::model::kPleHeadVocab[i];
+        c.offset[i] = strata::model::kPleHeadOffset[i];
+#endif
     }
     return c;
 }

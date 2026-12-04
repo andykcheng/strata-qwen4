@@ -112,12 +112,7 @@ def run(cfg: dict, say=print, start_engine=None) -> dict:
             return StrataEngine(cfg["exe"], args, cwd=cfg.get("cwd"), log=cfg.get("log"), env=child_env(cfg))
     import strata_tokenizer as ST
     tpath = Path(cfg["tokenizer"])
-    vocab = json.loads((tpath / "vocab.json").read_text(encoding="utf-8"))
-    toks = [None] * len(vocab)
-    for t, i in vocab.items():
-        toks[i] = t
-    tok = ST.Tokenizer(toks, (tpath / "merges.txt").read_text(encoding="utf-8").split("\n"),
-                       json.loads((tpath / "token_type.json").read_text()))
+    tok = ST.load_dir(tpath)
     ids_list = [chat_ids(tok, p) for p in PROMPTS]
     args = list(cfg["args"])
     if isinstance(cfg.get("gpu"), list) and "--layer-split" not in args:   # several cards: measured as it runs

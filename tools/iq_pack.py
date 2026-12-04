@@ -271,6 +271,36 @@ def convert(name: str, type_name: str, raw: np.ndarray, compat_bf16: bool):
     return "2", data, len(data), rec
 
 
+# Two projections of the same input stored as one matrix [a | b] along ne1 (llama.cpp #31028; every Qwen4-35B-A3B
+# file): merged name -> (a, b, how many rows b has).  A GGUF matrix is quantized row by row (ne0 values a row), so
+# each half is a byte range of the merged tensor and exactly the tensor an older file stored under its own name.
+MERGED = {
+    "hc_attn_down_inject.weight": ("hc_attn_down.weight", "hc_attn_inject.weight", "hc"),
+    "hc_ffn_down_inject.weight": ("hc_ffn_down.weight", "hc_ffn_inject.weight", "hc"),
+    "attn_qkv_gate.weight": ("attn_qkv.weight", "attn_gate.weight", "value"),
+    "ssm_beta_alpha.weight": ("ssm_beta.weight", "ssm_alpha.weight", "half"),
+}
+
+
+def split_merged(name: str, shape, meta: dict):
+    """[(name, row0, rows)] of a tensor: itself, or the two halves of a merged one (MERGED)."""
+    m = re.match(r"^(blk\.\d+\.)(.+)$", name)
+    if not m or m.group(2) not in MERGED or len(shape) != 2:
+        return [(name, 0, int(shape[1]) if len(shape) > 1 else 0)]
+    a, b, rule = MERGED[m.group(2)]
+    arch = meta.get("general.architecture", "qwen4exp")
+    ne1 = int(shape[1])
+    if rule == "hc":
+        nb = int(meta.get(arch + ".hyper_connection.count", 4))
+    elif rule == "value":
+        nb = int(meta[arch + ".ssm.state_size"]) * int(meta[arch + ".ssm.time_step_rank"])
+    else:
+        nb = ne1 // 2
+    if not 0 < nb < ne1:
+        raise ValueError(f"{name}: cannot split {ne1} rows into {a} and {b}")
+    return [(m.group(1) + a, 0, ne1 - nb), (m.group(1) + b, ne1 - nb, nb)]
+
+
 def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
     """Every non-expert tensor of the model: the floats the engine reads from the pack into dense.bin in the form it
     reads them (FORM; converted when stored otherwise, see above), quantized ones served natively from the GGUF."""
@@ -281,14 +311,20 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
         if len(t.shape) > 2:
             print("tensor %s has %d dimensions; the index holds two" % (t.name, len(t.shape)))
             return 1
-        # quantized: served from the GGUF unless the engine reads it from the pack (FORM), which takes
-        # --compat-bf16 to dequantize - except the native PLE key encodings
-        form = form_of(name)
-        native = t.type_name not in FLOAT and (form is None or (
-            name == "blk.1.ple_key.weight" and t.type_name in NATIVE_PLE_KEY))
-        if t.type_name not in FLOAT and not native and not compat_bf16:
-            problems.append(f"{name} is {t.type_name}, but the engine requires {form}; use --compat-bf16")
-        todo.append((name, g, t, mm, p, native))
+        try:
+            parts = split_merged(name, t.shape, model.files[0].metadata)
+        except (KeyError, ValueError) as e:
+            print("%s: %s" % (name, e))
+            return 1
+        for name, row0, nrows in parts:
+            # quantized: served from the GGUF unless the engine reads it from the pack (FORM), which takes
+            # --compat-bf16 to dequantize - except the native PLE key encodings
+            form = form_of(name)
+            native = t.type_name not in FLOAT and (form is None or (
+                name == "blk.1.ple_key.weight" and t.type_name in NATIVE_PLE_KEY))
+            if t.type_name not in FLOAT and not native and not compat_bf16:
+                problems.append(f"{name} is {t.type_name}, but the engine requires {form}; use --compat-bf16")
+            todo.append((name, g, t, mm, p, native, row0, nrows, len(parts) > 1))
     # refused before anything is written: the previous pack stays as it was
     if problems:
         for m in problems[:8]:
@@ -300,14 +336,18 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
     served = 0
     converted, records = [], []
     with open(out / "dense.bin.tmp", "wb") as fo:
-        for name, g, t, mm, p, native in todo:
+        for name, g, t, mm, p, native, row0, nrows, part in todo:
             ne0 = int(t.shape[0])
-            ne1 = int(t.shape[1]) if len(t.shape) > 1 else 0
+            ne1 = nrows if part else (int(t.shape[1]) if len(t.shape) > 1 else 0)
             if native:
                 served += 1
-                rows.append([t.name, "0", "0", "0", "0", "0", "0", str(ne0), str(ne1), "8", "0", "32"] + ["0"] * 7)
+                rows.append([name, "0", "0", "0", "0", "0", "0", str(ne0), str(ne1), "8", "0", "32"] + ["0"] * 7)
                 continue
             raw = tensor_bytes(mm, g, t)
+            if part:      # a half of a merged matrix: its rows' bytes
+                row_bytes = raw.nbytes // int(t.shape[1])
+                assert row_bytes * int(t.shape[1]) == raw.nbytes
+                raw = raw[row0 * row_bytes:(row0 + nrows) * row_bytes]
             try:
                 got = convert(name, t.type_name, raw, compat_bf16)
             except ValueError as e:
@@ -319,12 +359,12 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
                 return 1
             kind, data, dst_bytes, rec = got
             if rec is not None:
-                rec = {"name": name, "shard": p.name, **rec,
+                rec = {"name": name, "shard": p.name, **({"from": t.name} if part else {}), **rec,
                        "source_sha256": hashlib.sha256(raw.tobytes()).hexdigest()}
                 records.append(rec)
                 if "--compat-bf16" in rec["method"]:          # the rounding the flag allowed
                     converted.append({"name": name, "source_type": t.type_name, "bytes": len(data)})
-            rows.append([t.name, "0", kind, str(at), str(len(data)), "0", str(dst_bytes), str(ne0), str(ne1),
+            rows.append([name, "0", kind, str(at), str(len(data)), "0", str(dst_bytes), str(ne0), str(ne1),
                          "0", "0", "1"] + ["0"] * 7)
             fo.write(data)
             pad = (-len(data)) % ALIGN
@@ -436,6 +476,10 @@ def expert_layout(model: Model, src: pathlib.Path):
     if not exps:
         return "the model has no expert tensors (blk.N.ffn_{gate,up,down}_exps.weight)"
     n_layers = 1 + max(int(n.split(".")[1]) for n in exps)
+    # a file that carries its MTP block as one more layer (Unsloth's Qwen4-35B-A3B: blk.40, with its nextn.*
+    # tensors) is packed without it: the pack holds the model's own layers
+    while n_layers > 1 and any(n.startswith("blk.%d.nextn." % (n_layers - 1)) for n in T):
+        n_layers -= 1
     n_expert = int(T["blk.0.ffn_gate_inp.weight"].shape[1])   # router rows = experts kept (pruned models ship < 512)
     if any(int(T["blk.%d.ffn_gate_inp.weight" % l].shape[1]) != n_expert for l in range(n_layers)):
         return "the routers disagree on the expert count; a per-layer pruned model cannot be packed"

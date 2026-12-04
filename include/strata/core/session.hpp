@@ -44,7 +44,7 @@ struct SessionState {
     void* block_arena = nullptr;
 
     float* R = nullptr;             ///< alias of `block.R`, named for what it means at this level
-    int64_t k = 10;                 ///< experts per token
+    int64_t k = strata::model::kExpertsUsed;                 ///< experts per token
 
     // **THE LAYER-RANGE CARVE (multi-GPU).**  A split stage's session used to carve state for ALL 48 layers
     // (every QSA KV pool at max_cells, every GDN recurrence) while running only its slice - the same

@@ -10,6 +10,16 @@
 cmake_minimum_required(VERSION 3.24)
 project(strata VERSION 0.1.34 LANGUAGES CXX)
 add_compile_definitions(STRATA_VERSION="${PROJECT_VERSION}")
+# Which model of the qwen4exp family the engine is built for (include/strata/model.hpp): the kernels have its sizes
+# as compile-time constants, so each model has its own engine binary.
+set(STRATA_MODEL "qwen3.8-flash-next" CACHE STRING "Model the engine is built for: qwen3.8-flash-next or qwen4-35b-a3b")
+set_property(CACHE STRATA_MODEL PROPERTY STRINGS qwen3.8-flash-next qwen4-35b-a3b)
+if(STRATA_MODEL STREQUAL "qwen4-35b-a3b")
+  add_compile_definitions(STRATA_MODEL_QWEN4_35B_A3B=1)
+elseif(NOT STRATA_MODEL STREQUAL "qwen3.8-flash-next")
+  message(FATAL_ERROR "STRATA_MODEL must be qwen3.8-flash-next or qwen4-35b-a3b, not '${STRATA_MODEL}'")
+endif()
+message(STATUS "Strata: building the engine for ${STRATA_MODEL}")
 # issue #31: release builds keep a PDB beside the exe (not shipped in it), so a minidump from a stalled engine can
 # be read back to the exact source line
 if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release")

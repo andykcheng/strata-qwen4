@@ -66,6 +66,7 @@ HF_REVISIONS = {
     "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF": "b22d729eae29b5796f76fb70f91aef549b9fc52c",   # 2026-09-24
     "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF": "5348543e0147355ac9cbcb031184a3546350988e",  # 2026-09-29
     "unsloth/Qwen3.8-Flash-Next-GGUF": "38bb39ee97821de2c9009abb7e93950eec396e66",                   # 2026-09-30
+    "ggml-org/Qwen4-35B-A3B-GGUF": "06c1bf24df22f0045948928730f4ac8169a81f30",                       # 2026-12-04
 }
 
 
@@ -118,6 +119,19 @@ MODELS = {
     "UD-Q4_K_XL": {"about": "4-bit (Unsloth Dynamic), EXPERIMENTAL: the best quality, but most experts come from the "
                             "SSD on a 64 GB PC (7-8.5 tokens/s measured)", "download_gb": 111.3, "ram_gb": 48,
                    "arena_gb": 77.0, "families": ("unsloth",), "budget": True},
+    # EXPERIMENTAL (docs/QWEN4_35B_A3B.md): Qwen4-35B-A3B, another model of the family (40 layers x 256 experts), with
+    # its own engine build.  19 GiB of RAM measured while it answers.
+    "Q4_K": {"about": "4-bit, EXPERIMENTAL: Qwen4-35B-A3B's only size here (69-87 tokens/s measured on a 16 GB card)",
+             "download_gb": 32.9, "ram_gb": 24, "arena_gb": 18.1, "families": ("qwen4",)},
+}
+# Qwen4-35B-A3B's three shards at the pinned revision: name -> (bytes, sha256)
+QWEN4_SHARDS = {
+    "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf":
+        (10948032, "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c"),
+    "Qwen4-35B-A3B-Q4_K-00002-of-00003.gguf":
+        (27989660224, "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634"),
+    "Qwen4-35B-A3B-Q4_K-00003-of-00003.gguf":
+        (4897230240, "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7"),
 }
 # The experimental Unsloth file's four shards at the pinned revision: name -> (bytes, sha256), checked after the
 # download (setup trusts no other model file by name and size alone either: check_shards reads their directories).
@@ -171,6 +185,20 @@ FAMILIES = {
                 "mmproj_hf": hf("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"),
                 "mmproj": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "name": "qwen3.8-flash-next-unsloth",
                 "experimental": True, "vision": False, "pack_args": ["--compat-bf16"], "sha256": UNSLOTH_SHARDS},
+    # EXPERIMENTAL: Qwen4-35B-A3B (docs/QWEN4_35B_A3B.md).  "engine": the engine is compiled for this model's sizes
+    # (-DSTRATA_MODEL, into engine-<name>/), there is no ready-made one.  "mtp_*": its own draft layer, from its own
+    # checkpoint.  Its vocabulary is Flash-Next's token for token, so the draft subsets in data/ apply.
+    "qwen4": {"title": "Qwen4-35B-A3B", "by": "Qwen; GGUF by ggml-org (EXPERIMENTAL)",
+              "about": "a smaller model of the same family: 33 GB download, ~19 GB of RAM, 8 GB of VRAM or more; "
+                       "its engine is compiled on this PC",
+              "hf": hf("ggml-org/Qwen4-35B-A3B-GGUF"),
+              "file": "Qwen4-35B-A3B-{q}-0000{i}-of-00003.gguf", "shards": 3, "tag": "qwen4-35b-a3b-",
+              "mmproj_hf": hf("ggml-org/Qwen4-35B-A3B-GGUF"), "mmproj": "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+              "name": "qwen4-35b-a3b", "experimental": True, "vision": False, "pack_args": ["--compat-bf16"],
+              "sha256": QWEN4_SHARDS, "profile": "expert-profile-qwen4-35b-a3b.bin",
+              "engine": "qwen4-35b-a3b", "trained_ctx": 1048576, "doc": "docs/QWEN4_35B_A3B.md",
+              "mtp_dir": "mtp-qwen4-35b-a3b", "mtp_repo": "Qwen/Qwen4-35B-A3B", "mtp_gb": 1.6,
+              "mtp_revision": "849378c8db0d4537b7c6731738147378729d8920"},                                 # 2026-12-04
 }
 MMPROJ = "mmproj-Qwen3.8-Flash-Next-BF16.gguf"
 # EXPERIMENTAL, off by default (setup asks): a control vector shipped with the repository, see its README
@@ -487,9 +515,15 @@ def check_gpus(sel, found, what="", yes=False, named=False) -> None:
         fail(f"GPU {i}{'' if g is None else ' (' + g['name'] + ')'} {what}cannot be used: {p}", hint)
 
 
-def engine_archs():
+def engine_folder(engine=None) -> Path:
+    """Where an engine lives: engine/ (Qwen3.8-Flash-Next's, ready-made or compiled) or engine-<model>/ for a model
+    with its own build (FAMILIES[...]["engine"], -DSTRATA_MODEL)."""
+    return ROOT / (f"engine-{engine}" if engine else "engine")
+
+
+def engine_archs(eng: Path | None = None):
     """The GPU generations the installed engine has code for: (archs, ptx), or None when there is none."""
-    info = ROOT / "engine" / "BUILD.json"
+    info = (eng or ROOT / "engine") / "BUILD.json"
     try:
         meta = json.loads(info.read_text())
     except (OSError, ValueError):
@@ -506,8 +540,8 @@ def engine_archs_hip():
     return [str(x) for x in meta.get("archs", [])] if meta.get("backend") == "hip" else None
 
 
-def engine_runs_on(g) -> bool:
-    ea = engine_archs()
+def engine_runs_on(g, eng: Path | None = None) -> bool:
+    ea = engine_archs(eng)
     if ea is None or not ea[0]:
         return True
     archs, ptx = ea
@@ -1800,10 +1834,12 @@ def prebuilt_vision(meta: dict, gpu: dict, vision: str) -> str:
     return vision
 
 
-def build_engine(gpu, vision, yes, llama) -> Path:
+def build_engine(gpu, vision, yes, llama, engine=None) -> Path:
     """Compile the engine (and, for images, the encoder) for this GPU; the results go to engine/.  A compiled
-    engine whose source files changed since (a `git pull`) is compiled again: only the changed files, a few minutes."""
-    eng = ROOT / "engine"
+    engine whose source files changed since (a `git pull`) is compiled again: only the changed files, a few minutes.
+    engine: a model with its own build (-DSTRATA_MODEL=<engine>), compiled in build-<engine>/ into engine-<engine>/."""
+    eng = engine_folder(engine)
+    bdir = ROOT / (f"build-{engine}" if engine else "build")
     eng.mkdir(exist_ok=True)
     stamp = eng / "BUILD.json"
     meta = json.loads(stamp.read_text()) if stamp.exists() else {}
@@ -1829,11 +1865,12 @@ def build_engine(gpu, vision, yes, llama) -> Path:
             "10-20 minutes, once) ..." if new_arch else
             "  The engine's source changed: compiling it again (only what changed, a few minutes) ..."
             if local and (eng / EXE).exists() else "  Compiling the Strata engine for your GPU (10-20 minutes, once) ...")
-        cmake_build(ROOT, ROOT / "build", "strata",
+        cmake_build(ROOT, bdir, "strata",
                     ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_BUILD_TESTS=OFF", f"-DCMAKE_CUDA_ARCHITECTURES={cuda_archs}",
-                     f"-DCMAKE_CUDA_COMPILER={nvcc}", f"-DSTRATA_GGML_DIR={llama}", *engine_defs(archs)],
-                    vcvars, "build-strata.bat")
-        shutil.copy2(ROOT / "build" / EXE, eng / EXE)
+                     f"-DCMAKE_CUDA_COMPILER={nvcc}", f"-DSTRATA_GGML_DIR={llama}", *engine_defs(archs),
+                     *([f"-DSTRATA_MODEL={engine}"] if engine else [])],
+                    vcvars, f"build-strata-{engine}.bat" if engine else "build-strata.bat")
+        shutil.copy2(bdir / EXE, eng / EXE)
     if not vision_ok:
         say("  Compiling the image encoder" + (" with CUDA (10-20 minutes, once) ..." if vision == "gpu" else " ..."))
         defs = [f"-DLLAMA_DIR={llama}", f"-DSTRATA_VISION_CUDA={'ON' if vision == 'gpu' else 'OFF'}"]
@@ -1844,7 +1881,7 @@ def build_engine(gpu, vision, yes, llama) -> Path:
     bindir = Path(nvcc).parent                            # the toolkit's own libraries (bin, bin/x64, lib64)
     dirs = [str(d) for d in (bindir, bindir / "x64", bindir.parent / "lib64") if d.is_dir()]
     stamp.write_text(json.dumps({"source": "local", "version": source_version(), "archs": archs,
-                                 "vision": vision,
+                                 "vision": vision, **({"model": engine} if engine else {}),
                                  "cuda_dirs": dirs, "src": src, "vision_src": vsrc if want_vision else None}, indent=1))
     ok(f"engine compiled: {eng / EXE}")
     return eng
@@ -1855,7 +1892,7 @@ def build_engine(gpu, vision, yes, llama) -> Path:
 # Strata folder (`Strata-data`), not inside it: updating Strata by unzipping a new copy used to give a new, empty
 # folder and a full download again.  Where it is, and which Strata folders this user ran, is kept in a small
 # per-user file, so every Strata folder on the PC finds the same files.
-DATA_ITEMS = ("models", "packs", "mtp")
+DATA_ITEMS = ("models", "packs", "mtp", "mtp-qwen4-35b-a3b")
 
 
 LOW_RAM_HEADROOM_GB = 10   # RAM beside the experts: the OS, the engine's other buffers, the server
@@ -2319,6 +2356,23 @@ def start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open_
         ok("saved for this model: " + ", ".join("api key" if k == "api_key" else f"{k.replace('_', ' ')} {v}"
                                                 for k, v in keep.items()))
     cfg_path.touch()                                     # the most recently used model
+    own = cfg.get("engine_model")
+    if own:                                            # its own engine build: compiled again when the source changed
+        if isinstance(gpu, list):
+            fail(f"{cfg.get('model_name', 'this model')} runs on one GPU (several sharing it is not tested)",
+                 "start it on one card: --gpu N")
+        info = engine_folder(own) / "BUILD.json"
+        try:
+            meta = json.loads(info.read_text())
+            if meta.get("src") != source_hash(ENGINE_SOURCES):
+                g = gpu_info(gpu if isinstance(gpu, int) else cfg.get("gpu") if isinstance(cfg.get("gpu"), int) else None)
+                if g is None:
+                    raise RuntimeError("no NVIDIA GPU found")
+                build_engine({**g, "archs": sorted({int(g["arch"]), *(int(x) for x in meta.get("archs", []))})},
+                             "none", yes, get_llama_cpp(), own)
+        except (Exception, SystemExit) as e:
+            warn(f"could not compile the updated engine{'' if isinstance(e, SystemExit) else f' ({e})'}: "
+                 "starting the installed one")
     if "--mtp" in cfg["args"][:-1]:
         refresh_draft_vocab(Path(cfg["args"][cfg["args"].index("--mtp") + 1]), cfg.get("draft_vocab", "cjk"))
     cmd = [sys.executable, str(ROOT / "serve" / "server.py"), "--engine", "strata", "--config", str(cfg_path),
@@ -2457,18 +2511,20 @@ def ensure_engine_for(cards, cfg_path: Path, cfg: dict, yes: bool) -> dict:
     """The installed engine must have code for every card the model starts on: a card added later (--gpus with an
     older or newer generation, #128) or a new GPU in the PC otherwise stops the start with 'no kernel image'.  Such a
     card gets the engine compiled for all of them, before the start."""
-    missing = [g for g in cards if not engine_runs_on(g)]
+    own = cfg.get("engine_model")                      # a model with its own engine build (engine-<model>/)
+    eng = engine_folder(own)
+    missing = [g for g in cards if not engine_runs_on(g, eng)]
     if not missing:
         return cfg
-    info = ROOT / "engine" / "BUILD.json"
+    info = eng / "BUILD.json"
     meta = json.loads(info.read_text())
     say()
     say("  The installed engine has no code for " + ", ".join(f"{g['name']} (sm_{g['arch']})" for g in missing) +
         ": it is compiled for " + ("these cards" if len(cards) > 1 else "it") + " now.")
     main = gpu_info(cards[0]["index"])
     archs = sorted({int(x) for x in meta.get("archs", [])} | {int(g["arch"]) for g in cards})
-    vision = meta.get("vision") or ("gpu" if (ROOT / "engine" / VEXE).exists() else "none")
-    build_engine({**main, "archs": archs}, vision, yes, get_llama_cpp())
+    vision = meta.get("vision") or ("gpu" if (eng / VEXE).exists() else "none")
+    build_engine({**main, "archs": archs}, vision, yes, get_llama_cpp(), own)
     dirs = json.loads(info.read_text()).get("cuda_dirs") or []
     cfg["lib_dirs"] = dirs + [d for d in cfg.get("lib_dirs") or [] if d not in dirs]
     cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
@@ -2530,7 +2586,8 @@ def resolve_rope(ctx: int, scaling, scale, trained: int = 262144):
 # ------------------------------------------------------------------------------------------------ main
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--family", choices=list(FAMILIES), help="qwen = Qwen3.8-Flash-Next, swift = Swift 1.5")
+    ap.add_argument("--family", choices=list(FAMILIES), help="qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, coder, "
+                                                             "unsloth, qwen4 = Qwen4-35B-A3B (experimental)")
     ap.add_argument("--model", choices=list(MODELS))
     ap.add_argument("--context", type=int)
     ap.add_argument("--rope-scaling", choices=["none", "linear", "yarn"],
@@ -2602,7 +2659,7 @@ def main() -> int:
             a.gpu = int(a.gpu)
         else:
             ap.error(f"--gpu takes a GPU number as nvidia-smi numbers them, e.g. --gpu 1 (or --gpus 0,2), not {a.gpu!r}")
-    say("Strata - Qwen3.8-Flash-Next on a normal PC (a GPU + system RAM + CPU)")
+    say("Strata - Qwen3.8-Flash-Next and Qwen4-35B-A3B on a normal PC (a GPU + system RAM + CPU)")
     data, elsewhere = data_folder(a.data_dir)          # the model files: in the data folder, found from any copy
     roots = [data, *elsewhere]
     if a.models_dir is None:
@@ -2736,19 +2793,21 @@ def main() -> int:
         warn("less than 12 GB of VRAM: Strata will run, but most experts stay on the CPU and it will be slow")
     ram = ram_gb()
     cpu, avx2, avx512 = cpu_info()
-    need = min(d["ram_gb"] for d in MODELS.values())
-    low_ok = low_ram_fits("IQ1_M", ram, gpu["vram_gb"]) and a.low_ram != "off"   # the smallest model, mapped
+    q4 = a.family == "qwen4" or a.model == "Q4_K"       # Qwen4-35B-A3B asked for: its own, lower RAM floor
+    need = MODELS["Q4_K"]["ram_gb"] if q4 else min(d["ram_gb"] for m, d in MODELS.items() if m != "Q4_K")
+    low_ok = not q4 and low_ram_fits("IQ1_M", ram, gpu["vram_gb"]) and a.low_ram != "off"   # the smallest model, mapped
     if ram < need - 4 and not a.check and not low_ok:
         # every model keeps ALL its experts in RAM (23+ GB); VRAM only holds a copy of the most-used ones, so a
         # bigger GPU does not lower this.  The owner's rule: a stop by default, a risk the user can take (--model
         # with --yes, or y)
-        confirm_risk(f"RAM: {ram:.0f} GB - the smallest model (the Coder) needs about {need} GB: Strata keeps all of "
-                     "the model's experts in RAM (23-50 GB, whatever the GPU), so the OS will page them from disk. "
+        small_name = "Qwen4-35B-A3B" if q4 else "the smallest model (the Coder)"
+        confirm_risk(f"RAM: {ram:.0f} GB - {small_name} needs about {need} GB: Strata keeps all of "
+                     "the model's experts in RAM (17-50 GB, whatever the GPU), so the OS will page them from disk. "
                      "Expect it to be very slow, and it may not start at all.", bool(a.model), a.yes,
-                     f"RAM: {ram:.0f} GB - the smallest model (the Coder) needs about {need} GB",
-                     "Strata keeps all of the model's experts in RAM (23-50 GB, whatever the GPU) and the GPU holds a "
-                     "copy of the most-used ones: it needs 32 GB of RAM or more (48 GB for the full model); --model "
-                     "NAME --yes installs one anyway")
+                     f"RAM: {ram:.0f} GB - {small_name} needs about {need} GB",
+                     "Strata keeps all of the model's experts in RAM (17-50 GB, whatever the GPU) and the GPU holds a "
+                     "copy of the most-used ones: it needs 32 GB of RAM or more (48 GB for the full model; about 24 GB "
+                     "for Qwen4-35B-A3B: --family qwen4); --model NAME --yes installs one anyway")
         warn(f"going on with {ram:.0f} GB of RAM, as you chose")
     ok(f"RAM: {ram:.0f} GB" if ram >= need - 4 else f"RAM: {ram:.0f} GB (less than the {need} GB the smallest model needs)"
        + ("; the GPU's VRAM makes up for it (the low-RAM mode)" if ram < need - 4 and low_ok else ""))
@@ -2769,6 +2828,9 @@ def main() -> int:
                            "read from the SSD" if ram >= d["ram_gb"] else "does not fit")
                 if hip:                                # #429: not run on AMD yet (its prompt kernels are CUDA-only)
                     verdict += " - NVIDIA only so far, untested on AMD"
+            elif "qwen4" in d.get("families", ()):     # its own engine build; no low-RAM mode yet
+                verdict = "EXPERIMENTAL (Qwen4-35B-A3B, --family qwen4): " + verdict + \
+                          (" - NVIDIA only so far" if hip else "")
             elif low_ram_needed(m, ram) and low_ram_fits(m, ram, gpu["vram_gb"]) and a.low_ram != "off":
                 verdict = (f"fits in the low-RAM mode (the GPU holds ~{100 * low_ram_gpu_share(m, gpu['vram_gb']):.0f}% "
                            "of its experts, " + ("the rest stays in RAM)" if low_ram_resident(m, ram, gpu["vram_gb"])
@@ -2782,6 +2844,8 @@ def main() -> int:
     fams = list(FAMILIES)
     if a.family:
         family = a.family
+    elif a.model and len({f for f in FAMILIES if f in MODELS[a.model].get("families", ())}) == 1 and a.model == "Q4_K":
+        family = "qwen4"                               # --model Q4_K names its only family
     else:
         for i, f in enumerate(fams, 1):
             d = FAMILIES[f]
@@ -2791,6 +2855,18 @@ def main() -> int:
     ok(f"model: {fam['title']}")
     if fam.get("license"):
         say(f"  Its license: {fam['license']}")
+    own_engine = fam.get("engine")                     # a model with its own engine build (Qwen4-35B-A3B)
+    trained = fam.get("trained_ctx", 262144)
+    if own_engine:
+        warn(f"{fam['title']} is EXPERIMENTAL ({fam['doc']}): measured on one PC (Linux, an RTX 4060 Ti 16 GB); its "
+             "engine is compiled on this PC (10-20 minutes, once; needs the CUDA Toolkit and a C++ compiler, which "
+             "setup offers to install)")
+        if hip:
+            fail(f"{fam['title']} runs on NVIDIA cards only so far (its engine build is CUDA's)",
+                 "choose another model, or an NVIDIA card with --backend cuda")
+        if multi:
+            warn(f"{fam['title']} runs on one GPU (several sharing it is not tested): using " + gpu_name(gpu) + " only")
+            multi, sel, chosen = [], [gpu["index"]], [gpu]
     say()
     names = [m for m in MODELS if family in MODELS[m].get("families", ("qwen", "swift"))]
     if a.model and a.model not in names:
@@ -2841,6 +2917,11 @@ def main() -> int:
         warn(f"--resident-budget-gib is for UD-Q4_K_XL: {model} keeps all of its experts in RAM or in the low-RAM mode")
     low_ram = budget is None and (a.low_ram in ("on", "resident", "mmap") or
                                   (a.low_ram == "auto" and low_ram_needed(model, ram)))
+    if low_ram and own_engine:                         # not run with this model yet: all its experts in RAM
+        if a.low_ram != "auto":
+            warn(f"--low-ram {a.low_ram} is not tested with {fam['title']}: off (it keeps its "
+                 f"{MODELS[model]['arena_gb']:.0f} GB of experts in RAM)")
+        low_ram = False
     if low_ram and multi and not low_ram_together(a, model, ram, gpu, chosen):
         multi, sel, chosen = [], [gpu["index"]], [gpu]
     # (the low-RAM mode's variant is decided once the context is known, below; on several GPUs it is the mapped one)
@@ -2863,7 +2944,7 @@ def main() -> int:
         for i, c in enumerate(CONTEXTS, 1):
             need_c = ctx_ram_need(model, c, low_ram)
             note = ("   (recommended for your GPU)" if c == rec_ctx else "") + \
-                   ("   (experimental: setup adds rope scaling)" if c > 262144 else "") + \
+                   ("   (experimental: setup adds rope scaling)" if c > trained else "") + \
                    (f"   (needs ~{need_c:.0f} GB RAM, this PC has {ram:.0f}: may run out of memory)"
                     if c > 131072 and need_c is not None and need_c > ram else "")
             say(f"  {i}) {c // 1024}K tokens{note}")
@@ -2878,7 +2959,7 @@ def main() -> int:
              f"{ram:.0f}. Kept as you chose: it may be slower or run out of RAM under load. {rec_ctx // 1024}K is the "
              "recommended size.")
     scaling = a.rope_scaling
-    if ctx > 262144 and scaling is None and not a.yes:
+    if ctx > trained and scaling is None and not a.yes:
         # the interactive path: one question, yarn preselected (llama.cpp's extension method, recall-tested
         # here at 512K).  With --yes nothing prints: resolve_rope takes yarn below and the ok() line says so.
         say()
@@ -2888,11 +2969,11 @@ def main() -> int:
         say("  --rope-scaling.")
         scaling = ask("RoPE extension method?", ["yarn", "linear"], "yarn", a.yes)
     try:
-        scaling, rope_scale = resolve_rope(ctx, scaling, a.rope_scale)
+        scaling, rope_scale = resolve_rope(ctx, scaling, a.rope_scale, trained)
     except ValueError as e:
         fail(str(e))
     if scaling is not None:
-        origin = ("final context / trained 262144; override with --rope-scale" if a.rope_scale is None
+        origin = (f"final context / trained {trained}; override with --rope-scale" if a.rope_scale is None
                   else "as requested")
         ok(f"rope scaling: {scaling}, factor {rope_scale:g} ({origin})")
     ok(f"context: {ctx} tokens")
@@ -2910,7 +2991,7 @@ def main() -> int:
     if fam.get("vision") is False:
         vision = "none"
         if a.vision not in (None, "no", "none"):
-            warn(f"images are not available with {model} yet: off")
+            warn(f"images are not available with {fam['title'] if own_engine else model} yet: off")
     elif hip:
         vision = hip_vision(a.vision)
     elif a.vision:
@@ -3015,9 +3096,11 @@ def main() -> int:
                  "START-HERE.bat --backend hip --prebuilt <its dist folder> (docs/AMD_HIP.md)")
         gpu = hip_card(eng, gpu, amd)
         a.gpu = gpu["index"] if gpu["count"] > 1 else a.gpu
+    elif own_engine:                                   # compiled here for this model's sizes: there is no ready-made one
+        eng = build_engine(gpu, "none", a.yes, llama, own_engine)
     else:
         eng = None if a.build or hip else get_prebuilt(a.prebuilt, gpu, vision)
-    if eng is not None and not hip and json.loads((eng / "BUILD.json").read_text()).get("source") != "local":
+    if eng is not None and not hip and not own_engine and json.loads((eng / "BUILD.json").read_text()).get("source") != "local":
         pip_install(CUDA_WHEELS, "NVIDIA CUDA libraries (cuBLAS, CUDA runtime; ~0.4 GB)")
         if vision != "none" and not (eng / VEXE).exists():
             warn("the ready-made engine has no image encoder: compiling it")
@@ -3094,15 +3177,19 @@ def main() -> int:
         run([sys.executable, str(ROOT / "tools" / "iq_pack.py"), "--gguf", str(shards[0]), "--out", str(pack),
              "--experts-bin"], env=env)
     ok(f"model prepared: {pack}")
-    mtp = (find_in(roots, "mtp/rt/experts.bin") or data / "mtp/rt/experts.bin").parent.parent
+    mtp_dir = fam.get("mtp_dir", "mtp")                # a model of other sizes has its own draft layer
+    mtp = (find_in(roots, f"{mtp_dir}/rt/experts.bin") or data / mtp_dir / "rt" / "experts.bin").parent.parent
     rt = mtp / "rt"
+    if fam.get("mtp_repo"):                            # ... from its own checkpoint (tools/mtp_fetch.py)
+        env = dict(env, STRATA_MTP_REPO=fam["mtp_repo"],
+                   STRATA_MTP_REVISION=os.environ.get("STRATA_MTP_REVISION") or fam.get("mtp_revision") or "main")
     corrupt = (rt / "experts.bin").exists() and mtp_corrupt(mtp, env)
     if corrupt:
         warn("some MTP tensors are not the checkpoint's (a download mirror that ignored range requests, #327): "
              "fetching them again and rebuilding the draft layer")
     if corrupt or not (rt / "experts.bin").exists():
         say("  The MTP draft layer (speculative decoding, ~2x faster output) comes from the original Qwen checkpoint:")
-        say("  only its ~5 GB of MTP tensors are downloaded.")
+        say(f"  only its ~{fam.get('mtp_gb', 5):g} GB of MTP tensors are downloaded.")
         run([sys.executable, str(ROOT / "tools" / "mtp_fetch.py"), "fetch", "--out", str(mtp)], env=env)
         run([sys.executable, str(ROOT / "tools" / "mtp_pack.py"), "--src", str(mtp), "--experts", "q2_0",
              "--out", str(mtp / "mtp-q2_0.gguf")], env=env)
@@ -3119,7 +3206,7 @@ def main() -> int:
     from gguf_reader import GGUFFile                   # the PLE table's shard: shard 2 (original) or 1 (Swift)
     ple = next((s for s in shards if any(t.name == "per_layer_token_embd.weight" for t in GGUFFile(s).tensors)), None)
     if ple is None:
-        fail("the model has no per_layer_token_embd tensor (is this a Qwen3.8-Flash-Next GGUF?)")
+        fail(f"the model has no per_layer_token_embd tensor (is this a {fam['title']} GGUF?)")
     # (a 4-shard file: the engine finds the PLE table's shard itself from shard 1, the measured setup)
     args = ["--pack", str(pack), "--native", str(shards[0]), *(["--ple-gguf", str(ple)] if len(shards) <= 2 else []),
             "--expert-profile", str(ROOT / "data" / fam.get("profile", "expert-profile.bin")), "--expert-cache", "auto",
@@ -3182,6 +3269,9 @@ def main() -> int:
     cfg = {"exe": str(eng / EXE), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "log": str(ROOT / f"strata-{tag.lower()}.log"),
            "lib_dirs": lib_dirs, "port": port}
+    if own_engine:
+        cfg["engine_model"] = own_engine               # start(): its engine folder, one GPU
+        cfg["gpus_asked"] = True
     if hip:
         cfg["backend"] = "hip"
         # the dense prompt GEMMs through hipBLASLt with kernels measured on this GPU generation (tools/hip; +40-60%
@@ -3211,7 +3301,7 @@ def main() -> int:
         if vision == "cpu":
             cfg["vision"]["threads"] = max(1, (os.cpu_count() or 8) // 2)
     cfg_path = ROOT / f"strata-{tag.lower()}.json"
-    cal = None if hip else saved_calibration(cfg)     # tools/calibrate.py is NVIDIA-only for now
+    cal = None if hip or own_engine else saved_calibration(cfg)     # tools/calibrate.py: NVIDIA, Flash-Next's engine
     if cal is not None:
         sys.path.insert(0, str(ROOT / "tools"))
         import calibrate as CAL
@@ -3220,7 +3310,7 @@ def main() -> int:
     cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     script = write_run_script(tag, cfg_path, port)
     # offered only when someone answers: --yes installs and adopted earlier installs are not held up by it
-    if cal is None and not hip and not a.no_start and not a.yes and ask(
+    if cal is None and not hip and not own_engine and not a.no_start and not a.yes and ask(
             "Tune Strata for this PC now? It measures a few engine settings (about 5-10 minutes; the PC is busy "
             "meanwhile; later: START-HERE --calibrate)", ["y", "n"], "y", a.yes) == "y":
         calibrate_config(cfg_path)

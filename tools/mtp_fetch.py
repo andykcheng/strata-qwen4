@@ -32,6 +32,12 @@ import urllib.request
 PINNED_REVISION = "de4b8e4d43b917e7706784d8bb445c9af86a3540"
 REVISION = os.environ.get("STRATA_MTP_REVISION") or PINNED_REVISION
 REPO = "https://huggingface.co/Qwen/Qwen3.8-Flash-Next/resolve/%s/" % REVISION
+# Another model of the family (its checkpoint has the same 31 `mtp.*` tensors): STRATA_MTP_REPO names its Hugging
+# Face repository, e.g. Qwen/Qwen4-35B-A3B, read at STRATA_MTP_REVISION (default main).  The hashes below are
+# Qwen3.8-Flash-Next's and are not applied to it (pinned()).
+if os.environ.get("STRATA_MTP_REPO"):
+    REPO = "https://huggingface.co/%s/resolve/%s/" % (os.environ["STRATA_MTP_REPO"].strip("/"),
+                                                      os.environ.get("STRATA_MTP_REVISION") or "main")
 PINNED = "https://huggingface.co/Qwen/Qwen3.8-Flash-Next/resolve/%s/" % PINNED_REVISION   # SHA256's revision
 DTYPE_BYTES = {"BF16": 2, "F16": 2, "F32": 4, "F8_E4M3": 1, "I64": 8, "I32": 4}
 BAD = 3                                             # `verify`'s exit code: a tensor is missing or corrupt

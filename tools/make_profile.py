@@ -10,6 +10,7 @@ traces used, most frequent first, then every pair still missing, interleaved acr
 
     python tools/make_profile.py [TRACE ...] [--base data/expert-profile.bin | --no-base] [--out PATH]
                                  [--n-expert 256]      (a pruned model: GSQ-RCO Coder keeps 256 of 512)
+                                 [--n-layer 40 --n-expert 256 --no-base]   (Qwen4-35B-A3B: 40 x 256)
 
 A routing trace comes from a one-shot engine run with `--dump-routing FILE` (a prompt typical of your use; the
 routed experts of every layer and position are written).  Point the model config's `--expert-profile` at the result.
@@ -61,13 +62,17 @@ def write_profile(path, ranked, n_expert=N_EXPERT):
 
 
 def main():
+    global N_LAYER
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("traces", nargs="*", help="routing traces from --dump-routing")
     ap.add_argument("--base", default=str(ROOT / "data" / "expert-profile.bin"), help="ranking to keep first")
     ap.add_argument("--no-base", action="store_true", help="rank by the traces only")
     ap.add_argument("--out", default=str(ROOT / "data" / "expert-profile.bin"))
     ap.add_argument("--n-expert", type=int, default=N_EXPERT, help="experts per layer (default 512)")
+    ap.add_argument("--n-layer", type=int, default=48,
+                    help="layers (default 48; Qwen4-35B-A3B: --n-layer 40 --n-expert 256 --no-base)")
     a = ap.parse_args()
+    N_LAYER = a.n_layer
 
     ranked, seen = [], set()
 

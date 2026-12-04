@@ -1,11 +1,16 @@
 #pragma once
 #include <cstdint>
 
+#include "strata/model.hpp"
+
 namespace strata::kernels {
 // Configure before session capture. Existing graphs retain their selected kernels.
 // This experiment is off by default and does not modify the legacy router.
 void native_router_set_enabled(bool enabled);
 bool native_router_enabled();
+/// Whether the kernels below are compiled for this shape (the model the engine is built for: strata/model.hpp;
+/// Flash-Next 512 experts and top 10).  A pruned variant with fewer experts takes the general router.
+bool native_router_supports(int64_t n_expert, int64_t k);
 
 // Pinned CUDA topk-moe contract for ONE token, 512 experts, top 10, softmax,
 // no selection bias, lower normalization clamp 2^-14, and scale 1.

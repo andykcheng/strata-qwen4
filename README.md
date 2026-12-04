@@ -7,6 +7,22 @@ NVIDIA or AMD graphics card (12 GB or more) · Windows or Linux · free and open
 <sub>A voxel pagoda garden, 1 shot prompt running on an RTX 5070 with Strata (IQ3_S, 128K context) ·
 <a href="https://github.com/Niko1221/Strata/releases/download/v0.1.10/Pagoda.mp4">full video (49 s)</a></sub></p>
 
+> **This is a fork: strata-qwen4.** It is [Strata](https://github.com/mach10x/strata) with one addition:
+> **[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)** as an experimental model choice, for PCs with less
+> VRAM and RAM (33 GB download, about 19 GB of RAM, an NVIDIA card with 8 GB or more). Everything else is
+> upstream's and works as before.
+>
+> ```sh
+> ./setup.sh --family qwen4          # Windows: START-HERE.bat --family qwen4
+> ```
+>
+> or run setup as usual and pick **Qwen4-35B-A3B** in the model list. Its engine is compiled on your PC (10-20
+> minutes, once; setup offers to install the CUDA Toolkit and a C++ compiler). Measured on one PC only - Linux, an
+> RTX 4060 Ti 16 GB: 69-87 tokens/s; with the expert cache capped to what an 8 GB card has room for, 80 tokens/s -
+> and not run on Windows, on AMD cards or on a real 8 or 12 GB card yet. What was measured, what was not, and the
+> steps by hand: [docs/QWEN4_35B_A3B.md](docs/QWEN4_35B_A3B.md). A temporary home until upstream supports the model;
+> not affiliated with Strata's authors.
+
 Strata runs **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** - a large, smart AI model that
 normally needs a server - on a normal PC. It chats, writes code, reads pictures and works with your apps and coding
 agents, and nothing leaves your PC.

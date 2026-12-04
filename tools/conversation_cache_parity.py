@@ -24,12 +24,7 @@ def require(condition, message):
 
 
 def load_tokenizer(path):
-    vocab = json.loads((path / 'vocab.json').read_text(encoding='utf-8'))
-    tokens = [None] * len(vocab)
-    for token, index in vocab.items():
-        tokens[index] = token
-    return ST.Tokenizer(tokens, (path / 'merges.txt').read_text(encoding='utf-8').split('\n'),
-                        json.loads((path / 'token_type.json').read_text(encoding='utf-8')))
+    return ST.load_dir(path)
 
 
 def state_hashes(text):

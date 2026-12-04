@@ -24,7 +24,7 @@ from _paths import add_gguf_py  # noqa: E402
 add_gguf_py()
 import gguf  # noqa: E402
 
-H, FF, NE = 2560, 640, 512
+H, FF, NE = 2560, 640, 512          # Qwen3.8-Flash-Next; main() takes another model's from the GGUF's shapes
 BLOB = 3 * (H * FF * 18 // 64)
 Q8 = {"fc_embedding.weight", "fc_hidden.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight",
       "self_attn.v_proj.weight", "self_attn.o_proj.weight", "self_attn.indexer.index_qk_proj.weight",
@@ -46,7 +46,7 @@ def q8_0(x: np.ndarray) -> bytes:
 
 
 def blob_of(gu: np.ndarray, dn: np.ndarray) -> bytes:
-    """gu: (1280, 720) Q2_0 rows (gate rows 0..639, up rows 640..1279); dn: (2560, 180)."""
+    """gu: (2*FF, H/64*18) Q2_0 rows (gate rows first, then up rows); dn: (H, FF/64*18)."""
     gub = gu.reshape(2 * FF, H // 64, 18)
     inter = np.empty_like(gub)
     inter[0::2] = gub[:FF]
@@ -69,7 +69,12 @@ def main() -> int:
     tens = {t.name: t for t in r.tensors}
     gu = np.asarray(tens["mtp.layers.0.mlp.experts.gate_up_proj"].data)
     dn = np.asarray(tens["mtp.layers.0.mlp.experts.down_proj"].data)
-    assert gu.shape == (NE, 2 * FF, 720) and dn.shape == (NE, H, 180), (gu.shape, dn.shape)
+    # the sizes are the tensors' own (Qwen4-35B-A3B: 256 experts, 2048 wide, 512 inner): gate_up is
+    # [NE, 2*FF, H/64 blocks of 18 bytes], down is [NE, H, FF/64 blocks]
+    global H, FF, NE, BLOB
+    NE, FF, H = int(gu.shape[0]), int(gu.shape[1]) // 2, int(dn.shape[1])
+    BLOB = 3 * (H * FF * 18 // 64)
+    assert gu.shape == (NE, 2 * FF, H // 64 * 18) and dn.shape == (NE, H, FF // 64 * 18), (gu.shape, dn.shape)
     with open(out / "experts.bin", "wb") as f:
         for e in range(NE):
             f.write(blob_of(gu[e], dn[e]))

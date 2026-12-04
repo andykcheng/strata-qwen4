@@ -7,6 +7,9 @@ The installer recommends one for your PC; this page explains the choice. Back to
 > **On this page:** [Pick by RAM](#pick-by-ram) · [Speed](#how-fast-is-each-size) · [The sizes](#the-sizes) ·
 > [Will it fit?](#will-it-fit) · [The versions](#the-versions) · [Adding another model](#adding-or-switching-models)
 
+> **Another model of the same family:** [Qwen4-35B-A3B](QWEN4_35B_A3B.md) (experimental, set up by hand, its own
+> engine build).
+
 ## Pick by RAM
 
 | Your RAM | Take | Why |

@@ -69,6 +69,12 @@ class Tokenizer:
                  pre: str = "qwen35", special_ids: dict[str, int] | None = None):
         self.tokens = tokens
         self.pre = pre
+        # `qwen4` (Qwen4-35B-A3B) is the `qwen35` pre-tokenizer with llama.cpp's ignore_merges (llama-vocab.cpp,
+        # `tokenizer_pre == "qwen4"`): the model's own tokenizer is tiktoken's, where a piece that is itself a
+        # token is that token, whatever the merge list would build from its characters.
+        if pre not in ("qwen35", "qwen4"):
+            raise ValueError("unknown pre-tokenizer %r (this tokenizer knows qwen35 and qwen4)" % pre)
+        self.ignore_merges = pre == "qwen4"
         self.token_types = token_types
         self.special_ids = special_ids or {}
         self.ids = {t: i for i, t in enumerate(tokens)}
@@ -206,6 +212,11 @@ class Tokenizer:
         out: list[int] = []
         for piece in self._re.findall(text):
             mapped = "".join(BYTE_TO_UNICODE[b] for b in piece.encode("utf-8"))
+            if self.ignore_merges:
+                whole = self.ids.get(mapped)
+                if whole is not None:
+                    out.append(whole)
+                    continue
             for tok in self._bpe(mapped):
                 i = self.ids.get(tok)
                 if i is None:
@@ -262,6 +273,21 @@ class Tokenizer:
 
 
 # ------------------------------------------------------------------ the pack's tokenizer/ directory
+def load_dir(path) -> "Tokenizer":
+    """The tokenizer of a pack's `tokenizer/` directory, with the pre-tokenizer its tokenizer.json names."""
+    path = pathlib.Path(path)
+    vocab = json.loads((path / "vocab.json").read_text(encoding="utf-8"))
+    tokens = [None] * len(vocab)
+    for t, i in vocab.items():
+        tokens[i] = t
+    merges = (path / "merges.txt").read_text(encoding="utf-8").split("\n")
+    types = json.loads((path / "token_type.json").read_text(encoding="utf-8"))
+    pre = "qwen35"
+    if (path / "tokenizer.json").exists():
+        pre = json.loads((path / "tokenizer.json").read_text(encoding="utf-8")).get("pre", "qwen35")
+    return Tokenizer(tokens, merges, types, pre)
+
+
 def extract(gguf_path, out_dir) -> dict:
     """Write the tokenizer into `<out_dir>/tokenizer/` so the engine never opens the weight shards for it."""
     out = pathlib.Path(out_dir) / "tokenizer"
@@ -273,6 +299,7 @@ def extract(gguf_path, out_dir) -> dict:
         "vocab_size": len(tk.tokens),
         "n_merges": len(tk.ranks),
         "special_ids": tk.special_ids,
+        "ignore_merges": tk.ignore_merges,
         "add_bos_token": False,
         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed from llama.cpp for the
         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.

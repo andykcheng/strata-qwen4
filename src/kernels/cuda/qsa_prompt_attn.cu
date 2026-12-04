@@ -1,5 +1,6 @@
 // src/kernels/cuda/qsa_prompt_attn.cu - see include/strata/kernels/qsa_prompt_attn.hpp.
 #include "strata/core/emulate.hpp"
+#include "strata/model.hpp"
 #include <cstdlib>
 #include <cstring>
 #include "strata/kernels/qsa_prompt_attn.hpp"
@@ -19,7 +20,8 @@ namespace strata::kernels {
 namespace {
 
 constexpr int HD = 256;           // head_dim
-constexpr int G = 12;             // query heads per KV head
+constexpr int G = strata::model::kHeads / strata::model::kHeadsKv;   // query heads per KV head (12)
+static_assert(G >= 1 && G <= 16, "the MMA tiles hold 16 query rows: a KV head's query heads, zero-padded");
 #ifndef D1_CH
 #define D1_CH 32
 #endif

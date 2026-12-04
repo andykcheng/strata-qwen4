@@ -33,6 +33,7 @@
 #include <algorithm>
 
 #include "strata/artifact/gguf_split.hpp"
+#include "strata/model.hpp"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -573,7 +574,8 @@ private:
 // ---- architecture guard (P1.S2). The engine is specialised to ONE model; anything else must be
 // refused with a precise error rather than silently mis-run.
 struct Qwen4ExpGuard {
-    uint32_t block_count = 48, hidden = 2560, experts = 0, experts_used = 0, head_count = 24,
+    uint32_t block_count = (uint32_t) model::kLayers, hidden = (uint32_t) model::kEmbd, experts = 0, experts_used = 0,
+             head_count = (uint32_t) model::kHeads,
              head_count_kv = 2;   // 0 = presence-only: pruned variants (GSQ-RCO Coder) legitimately ship
                                   // fewer experts than the canonical 512; the graph reads the true value
 };
@@ -597,8 +599,17 @@ inline std::string check_architecture(const GgufFile& g, const Qwen4ExpGuard& wa
     for (const auto& r : reqs) {
         const MetaValue* v = g.get(r.key);
         if (!v) return std::string("missing ") + r.key;
+        // a file that carries its MTP block as one more layer (Unsloth's Qwen4-35B-A3B: block_count 41 with
+        // nextn_predict_layers 1) counts it in block_count; the engine reads the model's own layers only
+        if (r.want && std::string(r.key) == "qwen4exp.block_count") {
+            const MetaValue* nextn = g.get("qwen4exp.nextn_predict_layers");
+            if (v->u == r.want || (nextn && v->u == r.want + nextn->u)) continue;
+            return std::string(r.key) + " = " + std::to_string(v->u) + ", but this engine is built for " +
+                   model::kName + " (" + std::to_string(r.want) + " layers)";
+        }
         if (r.want && v->u != r.want)
-            return std::string(r.key) + " = " + std::to_string(v->u) + ", expected " + std::to_string(r.want);
+            return std::string(r.key) + " = " + std::to_string(v->u) + ", expected " + std::to_string(r.want) +
+                   " (this engine is built for " + model::kName + ")";
     }
     return {}; // empty == ok
 }

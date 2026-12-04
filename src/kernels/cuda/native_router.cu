@@ -28,8 +28,13 @@
 #include <cstdint>
 #include <stdexcept>
 
+#include "strata/model.hpp"
+
 namespace strata::kernels {
 namespace {
+// the model this engine is built for (strata/model.hpp); Flash-Next: 512 experts, top 10, 16 logits per lane
+constexpr int NE = strata::model::kExperts, KU = strata::model::kExpertsUsed, REG = NE / 32;
+static_assert(NE % 32 == 0 && REG >= 1 && REG <= 16 && KU <= 32, "native router geometry");
 std::atomic<bool> enabled{false};
 __device__ __forceinline__ float warp_sum(float value) {
 #pragma unroll
@@ -46,35 +51,35 @@ __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ id
                       float* __restrict__ weights) {
     // Preserve the pinned 32x8 block geometry; only row zero is active here.
     // blockIdx.x = the token (a multi-token launch; 0 for the single one)
-    logits += (size_t) blockIdx.x * 512; ids += (size_t) blockIdx.x * 10; weights += (size_t) blockIdx.x * 10;
+    logits += (size_t) blockIdx.x * NE; ids += (size_t) blockIdx.x * KU; weights += (size_t) blockIdx.x * KU;
     if (threadIdx.y != 0) return;
     const int lane = threadIdx.x;
-    float values[16];
+    float values[REG];
 #pragma unroll
-    for (int i = 0; i < 16; ++i) values[i] = logits[lane + i * 32];
+    for (int i = 0; i < REG; ++i) values[i] = logits[lane + i * 32];
     __syncthreads();
     float maximum = -INFINITY;
 #pragma unroll
-    for (int i = 0; i < 16; ++i) maximum = max(maximum, values[i]);
+    for (int i = 0; i < REG; ++i) maximum = max(maximum, values[i]);
     maximum = warp_max(maximum);
     float sum = 0.0f;
 #pragma unroll
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < REG; ++i) {
         values[i] = expf(values[i] - maximum);
         sum += values[i];
     }
     const float reciprocal = 1.0f / warp_sum(sum);
 #pragma unroll
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < REG; ++i) {
         values[i] *= reciprocal;
         if (__isnanf(values[i])) values[i] = -FLT_MAX;
     }
     float selected = 0.0f, selected_sum = 0.0f;
-    for (int rank = 0; rank < 10; ++rank) {
+    for (int rank = 0; rank < KU; ++rank) {
         float best = values[0];
         int expert = lane;
 #pragma unroll
-        for (int i = 1; i < 16; ++i) {
+        for (int i = 1; i < REG; ++i) {
             if (values[i] > best) { best = values[i]; expert = lane + i * 32; }
         }
 #pragma unroll
@@ -94,7 +99,7 @@ __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ id
     }
     selected_sum = max(warp_sum(selected_sum), 6.103515625e-5f);
     const float inverse_selected_sum = 1.0f / selected_sum;
-    if (lane < 10) weights[lane] = selected * inverse_selected_sum;
+    if (lane < KU) weights[lane] = selected * inverse_selected_sum;
 }
 bool valid(const void* p, size_t bytes) {
     const auto address = reinterpret_cast<uintptr_t>(p);
@@ -106,19 +111,20 @@ bool overlap(const void* a, size_t an, const void* b, size_t bn) {
 }
 }
 void native_router_set_enabled(bool value) { enabled.store(value, std::memory_order_relaxed); }
+bool native_router_supports(int64_t n_expert, int64_t k) { return n_expert == NE && k == KU; }
 bool native_router_enabled() { return enabled.load(std::memory_order_relaxed); }
 void native_router_top10(const float* logits, int32_t* ids, float* weights, void* stream) {
-    if (!stream || !valid(logits, 512 * 4) || !valid(ids, 10 * 4) || !valid(weights, 10 * 4)
-        || overlap(logits, 512 * 4, ids, 10 * 4) || overlap(logits, 512 * 4, weights, 10 * 4)
-        || overlap(ids, 10 * 4, weights, 10 * 4))
+    if (!stream || !valid(logits, NE * 4) || !valid(ids, KU * 4) || !valid(weights, KU * 4)
+        || overlap(logits, NE * 4, ids, KU * 4) || overlap(logits, NE * 4, weights, KU * 4)
+        || overlap(ids, KU * 4, weights, KU * 4))
         throw std::invalid_argument("native router requires a stream, aligned spans, and disjoint outputs");
     route<<<1, dim3(32, 8), 0, static_cast<cudaStream_t>(stream)>>>(logits, ids, weights);
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }
 void native_router_top10_multi(const float* logits, int32_t* ids, float* weights, int n_tok, void* stream) {
-    if (!stream || n_tok < 1 || !valid(logits, (size_t) n_tok * 512 * 4) || !valid(ids, (size_t) n_tok * 10 * 4) ||
-        !valid(weights, (size_t) n_tok * 10 * 4))
+    if (!stream || n_tok < 1 || !valid(logits, (size_t) n_tok * NE * 4) || !valid(ids, (size_t) n_tok * KU * 4) ||
+        !valid(weights, (size_t) n_tok * KU * 4))
         throw std::invalid_argument("native router (multi) requires a stream and aligned [n,512]/[n,10] buffers");
     route<<<(unsigned) n_tok, dim3(32, 8), 0, static_cast<cudaStream_t>(stream)>>>(logits, ids, weights);
     const auto error = cudaGetLastError();
